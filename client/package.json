@@ -53,7 +53,25 @@
         "chokidar": "^3.6.0"
       }
     },
-    "webpack": "~4.47.0"
+    "webpack": "~4.47.0",
+    "eslint": {
+      "cross-spawn": "6.0.8"
+    },
+    "execa@1.0.0": {
+      "cross-spawn": "6.0.8"
+    },
+    "execa@3.3.0": {
+      "cross-spawn": "7.1.1"
+    },
+    "execa@0.5.1": {
+      "cross-spawn": "7.1.1"
+    },
+    "execa@0.7.0": {
+      "cross-spawn": "7.1.1"
+    },
+    "execa@0.8.0": {
+      "cross-spawn": "7.1.1"
+    }
   },
   "engines": {
     "node": ">=22"
