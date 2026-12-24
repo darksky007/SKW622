@@ -1,0 +1,87 @@
+name: Windows validation - SKW622 cache dependency
+on:
+  push:
+    branches: ["test/http-cache-semantics-windows-20261224"]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      ELECTRON_BUILDER_PUBLISH: "never"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "12.22.12"
+      - name: Verify lock and normalize legacy mirror in disposable runner
+        working-directory: client
+        run: |
+          @'
+          const fs = require('fs');
+          const assert = require('assert');
+          const l = JSON.parse(fs.readFileSync('package-lock.json','utf8'));
+          const e = l.dependencies['http-cache-semantics'];
+          assert.strictEqual(e.version,'4.3.0');
+          assert.strictEqual(e.dev,true);
+          let count = 0;
+          function walk(deps) {
+            for (const [name, data] of Object.entries(deps || {})) {
+              if ((data.resolved || '').startsWith('https://registry.npm.taobao.org/')) {
+                data.resolved = 'https://registry.npmjs.org/' + name + '/-/' + name.split('/').pop() + '-' + data.version + '.tgz';
+                count++;
+              }
+              walk(data.dependencies);
+            }
+          }
+          walk(l.dependencies);
+          fs.writeFileSync('package-lock.json',JSON.stringify(l,null,2)+'\n');
+          fs.writeFileSync('.env','SYNC_URL=http://127.0.0.1:8384/\nAPI_URL=http://127.0.0.1:1/\n');
+          console.log('Normalized '+count+' legacy mirror URLs only inside validation runner.');
+          '@ | Set-Content -Encoding ascii cache-validation.cjs
+          node cache-validation.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --version
+          npm --version
+      - name: Install exact client dependencies
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund --registry=https://registry.npmjs.org
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ls http-cache-semantics --all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e "const a=require('assert');a.strictEqual(require('http-cache-semantics/package.json').version,'4.3.0');const C=require('http-cache-semantics');const r={url:'/synthetic',headers:{host:'localhost'}};const p=new C(r,{status:200,headers:{vary:' * ','cache-control':'public,max-age=60'}});a.strictEqual(p.satisfiesWithoutRevalidation(r),false);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Locate WiX
+        run: |
+          $candidate = 'C:\Program Files (x86)\WiX Toolset v3.14\bin'
+          if (-not (Test-Path (Join-Path $candidate 'candle.exe'))) {
+            $wix = Get-ChildItem 'C:\Program Files (x86)' -Directory -Filter 'WiX Toolset v3*' | Select-Object -First 1
+            if ($wix) { $candidate = Join-Path $wix.FullName 'bin' }
+          }
+          if (Test-Path (Join-Path $candidate 'candle.exe')) {
+            $candidate | Out-File -Append -FilePath $env:GITHUB_PATH -Encoding utf8
+          } elseif (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            throw 'WiX 3 candle not present'
+          }
+      - name: Run Windows MSI entry point
+        working-directory: client
+        run: |
+          npm run win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msi = Get-ChildItem windows-MSI -Recurse -Filter *.msi | Select-Object -First 1
+          if (!$msi -or $msi.Length -eq 0) { throw 'MSI missing' }
+          Get-FileHash $msi.FullName -Algorithm SHA256 | Select-Object Algorithm,Hash
+          $target = Join-Path $env:RUNNER_TEMP 'skw622-msi-extract'
+          New-Item -ItemType Directory -Path $target -Force | Out-Null
+          $p = Start-Process msiexec.exe -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$target`"" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "MSI extraction failed: $($p.ExitCode)" }
+          if (-not (Get-ChildItem $target -Recurse -Filter ia_connect.exe | Select-Object -First 1)) { throw 'Packaged executable missing' }
+          Write-Host 'MSI administrative extraction and executable presence verified; no application launch or deployment.'
